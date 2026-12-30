@@ -1,4 +1,4 @@
-# GITTOR
+# GITTOR v0.1.1
 Decentralised code hosting over BitTorrent, with issues and pull requests. Apache-2.0.
 
 ## Install
@@ -33,3 +33,6 @@ Open the snapshot link in a torrent client, extract the newest folder's `snapsho
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## Changes
+See [CHANGELOG.md](CHANGELOG.md).

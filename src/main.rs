@@ -78,10 +78,14 @@ fn load(dir: &Path) -> Option<dht::Record> {
 }
 
 fn publish(repo: &Path) -> R<()> {
-    let repo = fs::canonicalize(repo)?;
+    let repo = crate::canon(repo)?;
     let name = format!("{}.gittor", repo.file_name().ok_or("bad repo path")?.to_string_lossy());
     let dir = repo.join(".git/gittor");
     let pk = events::me()?;
+    let current = events::git(&repo, &["symbolic-ref", "--short", "HEAD"])?;
+    let branch = fs::read_to_string(repo.join(".git/gittor-branch")).unwrap_or_else(|_| current.clone());
+    if current != branch { return Err(format!("switch to '{branch}' before publishing (set in .git/gittor-branch)").into()); }
+    fs::write(repo.join(".git/gittor-branch"), &branch)?;
     // never mix another publisher's versions into mine
     if fs::read_to_string(dir.join("owner")).unwrap_or_default() != pk { let _ = fs::remove_dir_all(&dir); }
     fs::create_dir_all(&dir)?;
@@ -101,7 +105,7 @@ fn publish(repo: &Path) -> R<()> {
     let ver = root.join(format!("{seq:012}"));
     fs::create_dir_all(&ver)?;
     let (bundle, sig) = (ver.join("repo.bundle"), ver.join("repo.sig"));
-    run("git", &["-C", s(&repo), "bundle", "create", s(&bundle), "--all"])?;
+    run("git", &["-C", s(&repo), "bundle", "create", s(&bundle), "HEAD", &format!("refs/heads/{branch}"), "--tags", "--glob=refs/gittor/*"])?;
     fs::write(&sig, events::sign(&fs::read(&bundle)?)?)?;
     run(sevenz(), &["a", "-mhe=on", &format!("-p{key}"), s(&ver.join("snapshot.7z")), s(&bundle), s(&sig)])?;
     fs::remove_file(bundle)?;
@@ -154,9 +158,12 @@ struct Fetched { dir: PathBuf, record: dht::Record }
 fn fetch(link: &str) -> R<Fetched> {
     let (pk, sl, key) = (param(link, "xs=urn:btpk:")?, param(link, "s=")?, param(link, "x.key=")?);
     let record = dht::lookup(pk, sl, None)?.ok_or("publisher's record not found; is anyone seeding?")?;
-    let dir = env::temp_dir().join(format!("gittor-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir)?;
+    let mut n = [0u8; 16];
+    getrandom::getrandom(&mut n).map_err(|e| e.to_string())?;
+    let dir = env::temp_dir().join(format!("gittor-{}", events::hex(&n)));
+    fs::create_dir(&dir)?;
+    #[cfg(unix)]
+    fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     fs::create_dir_all(dir.join("data"))?;
     let mut m = format!("magnet:?xt=urn:btih:{}", record.ih);
     for t in link.split('&').filter(|p| p.starts_with("tr=")) { m = m + "&" + t; }
@@ -202,14 +209,20 @@ fn main() -> R<()> {
             events::import(d, &bundle)?;
             fs::write(d.join(".git/gittor-host"), param(link, "xs=urn:btpk:")?)?;
             fs::write(d.join(".git/gittor-origin"), link)?;
+            let tr: Vec<String> = link.split('&').filter_map(|p| p.strip_prefix("tr=")).map(web::dec).collect();
+            fs::write(d.join(".git/gittor-trackers"), tr.join("\n"))?;
+            fs::write(d.join(".git/gittor-branch"), events::git(d, &["symbolic-ref", "--short", "HEAD"])?)?;
             keep(&f, d)?;
             maybe_seed(dest)
         }
         ["pull", repo] => {
             let d = Path::new(repo);
+            let branch = fs::read_to_string(d.join(".git/gittor-branch"))?;
+            if events::git(d, &["symbolic-ref", "--short", "HEAD"])? != branch { return Err(format!("switch to '{branch}' before pulling").into()); }
             let f = fetch(&fs::read_to_string(d.join(".git/gittor-origin"))?)?;
+            if load(&d.join(".git/gittor")).is_some_and(|r| f.record.seq < r.seq) { return Err("the link points to an older version; refusing".into()); }
             let bundle = f.dir.join("repo.bundle");
-            run("git", &["-C", repo, "pull", "--ff-only", s(&bundle), "HEAD"])?;
+            run("git", &["-C", repo, "pull", "--ff-only", s(&bundle), &branch])?;
             events::import(d, &bundle)?;
             keep(&f, d)?;
             maybe_seed(repo)
@@ -237,4 +250,10 @@ fn main() -> R<()> {
         }
         _ => Err("usage: gittor web <repo> | sync <magnet> <repo> | publish <repo> | seed <repo> | clone <link> <dir> | pull <repo> | tracker ...".into()),
     }
+}
+
+pub fn canon(p: &Path) -> R<PathBuf> {
+    let c = fs::canonicalize(p)?;
+    let t = s(&c);
+    Ok(t.strip_prefix(r"\\?\").filter(|x| x.as_bytes().get(1) == Some(&b':')).map(PathBuf::from).unwrap_or(c.clone()))
 }

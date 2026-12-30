@@ -3,7 +3,7 @@ use crate::{R, events::*, trackers};
 use std::{collections::HashMap, env, fs, io::{BufRead, BufReader, Read, Write}, net::TcpListener, path::Path, process::Command};
 
 fn esc(x: &str) -> String { x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;") }
-fn dec(x: &str) -> String {
+pub fn dec(x: &str) -> String {
     let b = x.as_bytes();
     let (mut o, mut i) = (Vec::new(), 0);
     while i < b.len() {
@@ -20,7 +20,8 @@ fn page(repo: &Path, t: &str, note: &str) -> String {
     let (host, me) = (host(repo), me().unwrap_or_default());
     let is_host = host.is_empty() || host == me;
     let ev = all(repo);
-    let by_host = |kind: &str, x: &str| ev.iter().any(|e| e.by == host && e.kind == kind && e.target == x);
+    let rid = repo_id(repo);
+    let by_host = |kind: &str, x: &str| ev.iter().any(|e| e.by == host && e.kind == kind && e.target == x && e.title == rid);
     let g = |a: &[&str]| esc(&git(repo, a).unwrap_or_default());
     let mut h = format!("<!doctype html><meta charset=utf-8><title>GITTOR</title><style>:root{{color-scheme:light dark}}body{{font:15px system-ui;max-width:60rem;margin:auto;padding:1rem}}pre{{overflow:auto}}input{{margin:2px}}</style><h1>GITTOR</h1><p>{} | you are {}<pre>{}</pre>", esc(&repo.display().to_string()), if is_host { "the host" } else { "a peer" }, esc(note));
     h += &format!("<h2>Share</h2><pre>{}</pre>", esc(&fs::read_to_string(repo.join(".git/gittor/magnet.txt")).unwrap_or_default()));
@@ -49,7 +50,7 @@ fn page(repo: &Path, t: &str, note: &str) -> String {
     }
     h
 }
-fn act(repo: &Path, f: &HashMap<String, String>) -> R<String> {
+fn act(repo: &Path, f: &HashMap<String, String>, seeds: &mut HashMap<std::path::PathBuf, std::process::Child>) -> R<String> {
     let v = |k: &str| f.get(k).map(String::as_str).unwrap_or("");
     let (op, id, a, b, c) = (v("op"), v("id"), v("a0"), v("a1"), v("a2"));
     let r = repo.to_str().ok_or("path")?;
@@ -58,7 +59,13 @@ fn act(repo: &Path, f: &HashMap<String, String>) -> R<String> {
         let o = Command::new(&me_exe).args(args).env("GITTOR_NOSEED", "1").output()?;
         Ok(String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned())
     };
-    let seed = |p: &str| Command::new(&me_exe).args(["seed", p]).spawn().map(|_| ());
+    let mut seed = |p: &str| -> R<()> {
+        let p = crate::canon(Path::new(p))?;
+        if let Some(c) = seeds.get_mut(&p) { if c.try_wait()?.is_none() { return Ok(()); } }
+        let c = Command::new(&me_exe).arg("seed").arg(&p).spawn()?;
+        seeds.insert(p, c);
+        Ok(())
+    };
     let host_only = || -> R<()> { if host(repo) == me()? { Ok(()) } else { Err("only the host can do that (publish first)".into()) } };
     Ok(match op {
         "publish" => call(&["publish", r])?,
@@ -72,18 +79,25 @@ fn act(repo: &Path, f: &HashMap<String, String>) -> R<String> {
         "issue" => { add(repo, op, "", "", a, b)?; "Saved. Publish to share it.".into() }
         "pr" => { if c.is_empty() { return Err("a PR needs a branch".into()); } add(repo, op, "", c, a, b)?; "Saved. Publish and send your link to the host.".into() }
         "comment" => { add(repo, op, id, "", "", a)?; "Saved".into() }
-        "approve" | "hide" => { host_only()?; add(repo, op, id, "", "", "")?; "Saved".into() }
-        "merge" => { host_only()?; git(repo, &["merge", "--no-ff", "-m", "Merge PR", id])?; "Merged. Publish to sign it.".into() }
+        "approve" | "hide" => { host_only()?; add(repo, op, id, "", &repo_id(repo), "")?; "Saved".into() }
+        "merge" => {
+            host_only()?;
+            if !all(repo).iter().any(|e| e.kind == "pr" && e.head == id && is_oid(id)) { return Err("unknown PR".into()); }
+            if let Err(e) = git(repo, &["merge", "--no-ff", "-m", "Merge PR", id]) {
+                let _ = git(repo, &["merge", "--abort"]);
+                return Err(format!("merge failed and was undone; resolve it in a terminal. {e}").into());
+            } "Merged. Publish to sign it.".into() }
         _ => return Err("unknown action".into()),
     })
 }
 pub fn serve(repo: &Path) -> R<()> {
-    let repo = fs::canonicalize(repo)?;
+    let repo = crate::canon(repo)?;
     let mut k = [0u8; 16];
     getrandom::getrandom(&mut k).map_err(|e| e.to_string())?;
     let token = hex(&k);
     let l = TcpListener::bind("127.0.0.1:7878")?;
     println!("Open http://127.0.0.1:7878");
+    let mut seeds = HashMap::new();
     for stream in l.incoming() {
         let one = || -> R<()> {
             let mut st = stream?;
@@ -105,7 +119,7 @@ pub fn serve(repo: &Path) -> R<()> {
                 r.read_exact(&mut body)?;
                 let f: HashMap<_, _> = String::from_utf8_lossy(&body).split('&').filter_map(|p| p.split_once('=')).map(|(k, v)| (dec(k), dec(v))).collect();
                 if f.get("t") != Some(&token) { return Ok(()); }
-                note = act(&repo, &f).unwrap_or_else(|e| e.to_string());
+                note = act(&repo, &f, &mut seeds).unwrap_or_else(|e| e.to_string());
             }
             let h = page(&repo, &token, &note);
             write!(st, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{h}", h.len())?;

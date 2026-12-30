@@ -1,6 +1,6 @@
 [Setup]
 AppName=GITTOR
-AppVersion=0.1.0
+AppVersion=0.1.1
 DefaultDirName={autopf}\GITTOR
 OutputDir=..
 OutputBaseFilename=gittor-windows-setup

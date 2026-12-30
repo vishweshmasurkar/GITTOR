@@ -40,6 +40,12 @@ pub fn git(repo: &Path, args: &[&str]) -> R<String> {
 }
 pub fn host(repo: &Path) -> String { fs::read_to_string(repo.join(".git/gittor-host")).unwrap_or_default() }
 
+pub fn is_oid(x: &str) -> bool { matches!(x.len(), 40 | 64) && x.bytes().all(|b| b.is_ascii_hexdigit()) }
+/// Identifies a repository by its first commit, so approvals cannot be replayed elsewhere.
+pub fn repo_id(repo: &Path) -> String {
+    git(repo, &["rev-list", "--max-parents=0", "HEAD"]).unwrap_or_default().lines().last().unwrap_or_default().into()
+}
+
 pub struct Event { pub id: String, pub by: String, pub kind: String, pub target: String, pub head: String, pub title: String, pub body: String }
 
 pub fn add(repo: &Path, kind: &str, target: &str, head: &str, title: &str, body: &str) -> R<()> {
@@ -66,7 +72,7 @@ pub fn all(repo: &Path) -> Vec<Event> {
         if !verify(by, text.as_bytes(), sig) && !verify(by, format!("{text}\n").as_bytes(), sig) { return None; }
         let mut p = text.splitn(6, '\n').map(String::from);
         Some(Event { id: p.next()?, kind: p.next()?, target: p.next()?, head: p.next()?, title: p.next()?, body: p.next().unwrap_or_default(), by: by.into() })
-    }).collect();
+    }).filter(|e| (e.head.is_empty() || is_oid(&e.head)) && !e.id.is_empty() && e.id.bytes().all(|b| b.is_ascii_digit())).collect();
     v.sort_by(|a, b| a.id.cmp(&b.id));
     v
 }
