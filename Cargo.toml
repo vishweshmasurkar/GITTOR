@@ -1,0 +1,11 @@
+[package]
+name = "gittor"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/vishweshmasurkar"
+
+[dependencies]
+sha1 = "0.10"
+getrandom = "0.2"
+ed25519-dalek = "2"
