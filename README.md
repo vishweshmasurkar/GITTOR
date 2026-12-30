@@ -29,3 +29,7 @@ Open the snapshot link in a torrent client, extract the newest folder's `snapsho
 - Anyone with a link can read the repository.
 - Every version is a full copy, so downloads grow with each publish.
 - Back up `~/.gittor/key`: it is your identity.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
